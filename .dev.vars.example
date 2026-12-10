@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `npm run dev`. Never commit .dev.vars.
+OWNER_PASSWORD=change-me
+WEBHOOK_SECRET=any-long-random-string
+MONOBANK_TOKEN=

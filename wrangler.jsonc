@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mcp-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // global_fetch_strictly_public is needed to read Claude's published client identity (CIMD).
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "kv_namespaces": [
+    // Created by: npx wrangler kv namespace create OAUTH_KV
+    { "binding": "OAUTH_KV", "id": "PASTE_KV_ID_HERE" }
+  ],
+  "d1_databases": [
+    // Created by: npx wrangler d1 create mcp-hub
+    { "binding": "DB", "database_name": "mcp-hub", "database_id": "PASTE_D1_ID_HERE", "migrations_dir": "migrations" }
+  ],
+  // Every minute: one monobank request per tick, within the bank's limit.
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": {
+    "TIMEZONE": "Europe/Kyiv",
+    "MONOBANK_HISTORY_DAYS": "365"
+  },
+  "observability": { "enabled": true }
+}
