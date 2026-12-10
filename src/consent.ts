@@ -1,8 +1,10 @@
 /**
- * The sign-in page Claude opens when you connect the hub. You type OWNER_PASSWORD and press
- * Allow; nobody without the password can connect, even if they know the server's address.
+ * The sign-in page Claude opens when you connect one of the hub's connectors. You type
+ * OWNER_PASSWORD and press Allow; nobody without the password can connect, even if they know the
+ * server's address. The page names the connector, and the token it grants works only there.
  */
-import { AuthorizationError, CimdFetchError, type ConsentDescription } from "@cloudflare/workers-oauth-provider";
+import { AuthorizationError, CimdFetchError, type ConsentDescription, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import { enabledIntegrations } from "./integrations/registry";
 import type { Env } from "./types";
 import { escapeHtml, safeEqual } from "./util";
 
@@ -18,21 +20,32 @@ function securityHeaders(headers = new Headers()): Headers {
   return headers;
 }
 
-function page(details: ConsentDescription, handle: string, error?: string): string {
+/** What the consent page shows: the library's description plus the connector being connected. */
+interface ConsentView extends ConsentDescription {
+  connector: string;
+}
+
+/** The integration a resource URL (https://host/mcp/<id>) points at, by its title. */
+function connectorTitle(env: Env, resource: string | undefined): string {
+  const id = resource ? /\/mcp\/([a-z0-9-]+)$/.exec(new URL(resource).pathname)?.[1] : undefined;
+  return enabledIntegrations(env).find((i) => i.id === id)?.title ?? "an unknown connector";
+}
+
+function page(details: ConsentView, handle: string, error?: string): string {
   const name = escapeHtml(details.clientName);
   const origin = details.clientDomain
     ? `The app is published by the domain <strong>${escapeHtml(details.clientDomain)}</strong>.`
     : "The app registered itself; its name is not verified.";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Access to MCP Hub</title>
+<title>Connect ${escapeHtml(details.connector)}</title>
 <style>
 body{font:16px/1.5 system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;color:#222}
 input[type=password]{width:100%;padding:.6rem;font-size:1rem;box-sizing:border-box;margin:.5rem 0 1rem}
 button{padding:.6rem 1.2rem;font-size:1rem;margin-right:.5rem}
 .err{color:#b00020}.warn{background:#fff3cd;padding:.6rem}
 </style></head><body>
-<h1>Give ${name} access to your MCP Hub?</h1>
+<h1>Give ${name} access to your ${escapeHtml(details.connector)} data?</h1>
 <p>${origin} Access will be sent to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback ? '<p class="warn">Access will go to a program on this computer. Continue only if you just started connecting yourself.</p>' : ""}
 ${error ? `<p class="err">${escapeHtml(error)}</p>` : ""}
@@ -53,13 +66,15 @@ async function failuresThisHour(env: Env): Promise<{ key: string; count: number 
   return { key, count };
 }
 
-export async function handleAuthorize(request: Request, env: Env): Promise<Response> {
-  const oauth = env.OAUTH_PROVIDER;
+export async function handleAuthorize(request: Request, env: Env, oauth: OAuthHelpers): Promise<Response> {
   if (!env.OWNER_PASSWORD) return textError("OWNER_PASSWORD is not set on the server.", 500);
   try {
     if (request.method === "GET") {
       const authRequest = await oauth.parseAuthRequest(request);
-      const details = await oauth.describeConsent(authRequest);
+      const details: ConsentView = {
+        ...(await oauth.describeConsent(authRequest)),
+        connector: connectorTitle(env, authRequest.resource),
+      };
       const consent = await oauth.beginConsent(authRequest);
       const headers = securityHeaders(consent.headers);
       // Keep the description for re-rendering after a wrong password.
@@ -83,7 +98,7 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
         await env.OAUTH_KV.put(key, String(count + 1), { expirationTtl: 3600 });
         const saved = await env.OAUTH_KV.get(`consent_view:${handle}`);
         if (!saved) return textError("This page has expired. Start connecting again.");
-        return new Response(page(JSON.parse(saved) as ConsentDescription, handle, "Wrong password."), {
+        return new Response(page(JSON.parse(saved) as ConsentView, handle, "Wrong password."), {
           status: 401,
           headers: securityHeaders(),
         });

@@ -1,9 +1,6 @@
-import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
-
 /** Bindings and settings of the Worker. Secrets are set with `wrangler secret put`. */
 export interface Env {
   OAUTH_KV: KVNamespace;
-  OAUTH_PROVIDER: OAuthHelpers;
   DB: D1Database;
 
   /** Password asked on the sign-in page when Claude connects. Secret. */
@@ -76,4 +73,10 @@ export interface Integration {
   webhook?(request: Request, ctx: IntegrationContext): Promise<Response>;
   /** Runs on every cron tick (each minute). Keep it to one upstream call. */
   scheduled?(ctx: IntegrationContext): Promise<void>;
+  /**
+   * Serves browser pages at /integrations/<id>/<subpath>, for example linking an account with
+   * the provider's OAuth. These pages are outside the hub's OAuth: check access yourself.
+   * Return undefined for a 404.
+   */
+  routes?(request: Request, ctx: IntegrationContext, subpath: string): Promise<Response | undefined>;
 }

@@ -1,10 +1,10 @@
 /**
  * Minimal, stateless MCP server over Streamable HTTP: every POST carries JSON-RPC and gets a
  * plain JSON answer. No sessions and no server-sent events, which a tools-only server
- * doesn't need. The OAuth provider has already checked the bearer token before this runs.
+ * doesn't need. Each integration is served as its own MCP server at /mcp/<id>; the OAuth
+ * resource server has already checked that the bearer token was issued for that URL.
  */
 import { makeContext, rememberOrigin } from "./context";
-import { enabledIntegrations } from "./integrations/registry";
 import type { Env, Integration, JsonSchemaObject, ToolDef } from "./types";
 import { errorMessage, jsonResponse } from "./util";
 
@@ -25,10 +25,8 @@ interface ToolEntry {
   tool: ToolDef;
 }
 
-function toolEntries(env: Env): ToolEntry[] {
-  return enabledIntegrations(env).flatMap((integration) =>
-    integration.tools.map((tool) => ({ fullName: `${integration.id}_${tool.name}`, integration, tool })),
-  );
+function toolEntries(integration: Integration): ToolEntry[] {
+  return integration.tools.map((tool) => ({ fullName: `${integration.id}_${tool.name}`, integration, tool }));
 }
 
 function rpcResult(id: JsonRpcId, result: unknown) {
@@ -39,13 +37,8 @@ function rpcError(id: JsonRpcId, code: number, message: string) {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
-function instructions(env: Env): string {
-  const list = enabledIntegrations(env);
-  if (!list.length) return "No integrations are configured on this server yet.";
-  return [
-    "Personal data hub. All tools are read-only.",
-    ...list.map((i) => `- ${i.title} (tools prefixed ${i.id}_): ${i.summary}`),
-  ].join("\n");
+function instructions(integration: Integration): string {
+  return `${integration.title}: ${integration.summary} All tools are read-only.`;
 }
 
 /** Checks argument types against the tool's schema well enough to give the model a useful error. */
@@ -76,7 +69,12 @@ export function validateArgs(schema: JsonSchemaObject, args: Record<string, unkn
   return null;
 }
 
-async function handleMessage(msg: JsonRpcMessage, env: Env, ctx: ExecutionContext): Promise<object | null> {
+async function handleMessage(
+  msg: JsonRpcMessage,
+  env: Env,
+  ctx: ExecutionContext,
+  integration: Integration,
+): Promise<object | null> {
   const isRequest = msg && typeof msg === "object" && "id" in msg && msg.id !== undefined;
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
     return isRequest ? rpcError(msg.id ?? null, -32600, "Invalid Request") : null;
@@ -91,15 +89,15 @@ async function handleMessage(msg: JsonRpcMessage, env: Env, ctx: ExecutionContex
       return rpcResult(id, {
         protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : SUPPORTED_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "mcp-hub", title: "Personal MCP Hub", version: SERVER_VERSION },
-        instructions: instructions(env),
+        serverInfo: { name: `mcp-hub-${integration.id}`, title: integration.title, version: SERVER_VERSION },
+        instructions: instructions(integration),
       });
     }
     case "ping":
       return rpcResult(id, {});
     case "tools/list":
       return rpcResult(id, {
-        tools: toolEntries(env).map(({ fullName, tool }) => ({
+        tools: toolEntries(integration).map(({ fullName, tool }) => ({
           name: fullName,
           title: tool.title,
           description: tool.description,
@@ -109,7 +107,7 @@ async function handleMessage(msg: JsonRpcMessage, env: Env, ctx: ExecutionContex
       });
     case "tools/call": {
       const name = typeof params.name === "string" ? params.name : "";
-      const entry = toolEntries(env).find((t) => t.fullName === name);
+      const entry = toolEntries(integration).find((t) => t.fullName === name);
       if (!entry) return rpcError(id, -32602, `Unknown tool: ${name}`);
       const args = (params.arguments && typeof params.arguments === "object" ? params.arguments : {}) as Record<string, unknown>;
       const invalid = validateArgs(entry.tool.inputSchema, args);
@@ -132,7 +130,12 @@ async function handleMessage(msg: JsonRpcMessage, env: Env, ctx: ExecutionContex
   }
 }
 
-export async function handleMcp(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+export async function handleMcp(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  integration: Integration,
+): Promise<Response> {
   if (request.method !== "POST") {
     return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
   }
@@ -148,7 +151,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   const messages = (batch ? body : [body]) as JsonRpcMessage[];
   const answers: object[] = [];
   for (const m of messages) {
-    const answer = await handleMessage(m, env, ctx);
+    const answer = await handleMessage(m, env, ctx, integration);
     if (answer) answers.push(answer);
   }
   if (!answers.length) return new Response(null, { status: 202 });
