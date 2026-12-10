@@ -42,51 +42,60 @@ WHOOP tokens are stored in D1, encrypted with a key derived from `WHOOP_CLIENT_S
 
 ## Deploy
 
-You need Node.js 20+ and a free Cloudflare account.
+GitHub Actions deploys on every push to `main`: it runs the tests, applies D1 migrations, deploys the Worker and sets its secrets. To run it by hand: Actions → Test and deploy → Run workflow.
 
-```bash
-npm install
-npx wrangler login
-npx wrangler kv namespace create OAUTH_KV
-npx wrangler d1 create mcp-hub
-```
+### One-time setup
 
-Paste the printed IDs into `wrangler.jsonc` in place of `PASTE_KV_ID_HERE` and `PASTE_D1_ID_HERE`. Then:
-
-```bash
-npm run db:migrate
-npx wrangler secret put OWNER_PASSWORD   # password you'll enter when connecting
-npm run deploy
-```
-
-Set `PUBLIC_URL` in `vars` in `wrangler.jsonc` to the printed `https://mcp-hub.<account>.workers.dev` and deploy again. Integrations use it for webhook and callback URLs.
-
-Secrets are typed only in your terminal; `wrangler secret put` prompts for each value.
-
-### monobank
-
-1. Get a personal token at https://api.monobank.ua/.
-2. Set the secrets and deploy:
+1. Create the storage once (or use existing ones):
    ```bash
-   npx wrangler secret put MONOBANK_TOKEN
-   npx wrangler secret put WEBHOOK_SECRET   # any long random string, e.g. openssl rand -hex 24
-   npm run deploy
+   npx wrangler kv namespace create OAUTH_KV
+   npx wrangler d1 create mcp-hub
    ```
-3. In Claude: Customize → Connectors → Add custom connector, URL `https://<worker>.workers.dev/mcp/monobank`. Enter the owner password and press Allow.
+2. Create a Cloudflare API token: dashboard → Account API tokens → Create Token → template **Edit Cloudflare Workers**, add **Account → D1 → Edit**, and limit it to your account.
+3. In GitHub: Settings → Secrets and variables → Actions. Add:
 
-### WHOOP
+   | Variables | Value |
+   |---|---|
+   | `KV_NAMESPACE_ID` | ID of the `OAUTH_KV` namespace |
+   | `D1_DATABASE_ID` | ID of the `mcp-hub` database |
+   | `PUBLIC_URL` (recommended) | `https://mcp-hub.<account>.workers.dev` |
+
+   | Secrets | Value |
+   |---|---|
+   | `CLOUDFLARE_API_TOKEN` | the token from step 2 |
+   | `CLOUDFLARE_ACCOUNT_ID` | your Cloudflare account ID |
+   | `OWNER_PASSWORD` | password you'll enter when connecting |
+   | `MONOBANK_TOKEN` | monobank token |
+   | `WEBHOOK_SECRET` | any long random string (`openssl rand -hex 24`) |
+   | `WHOOP_CLIENT_ID`, `WHOOP_CLIENT_SECRET` | from your WHOOP app |
+
+   App secrets that are empty are skipped. A connector appears once its secrets are set.
+4. Run the workflow.
+
+### Connect monobank
+
+1. Get a personal token at https://api.monobank.ua/ and save it as `MONOBANK_TOKEN`, with `WEBHOOK_SECRET`. Run the workflow.
+2. In Claude: Customize → Connectors → Add custom connector, URL `https://<worker>.workers.dev/mcp/monobank`. Enter the owner password and press Allow.
+
+### Connect WHOOP
 
 1. At https://developer.whoop.com/, create an app:
    - Scopes: `read:recovery`, `read:cycles`, `read:sleep`, `read:workout`, `read:profile`, `read:body_measurement`, and `offline` if listed.
    - Redirect URL: `https://<worker>.workers.dev/integrations/whoop/callback`.
-2. Set the secrets and deploy:
-   ```bash
-   npx wrangler secret put WHOOP_CLIENT_ID
-   npx wrangler secret put WHOOP_CLIENT_SECRET
-   npm run deploy
-   ```
+2. Save its Client ID and Secret as `WHOOP_CLIENT_ID` and `WHOOP_CLIENT_SECRET`. Run the workflow.
 3. Link your account: open `https://<worker>.workers.dev/integrations/whoop/connect`, enter the owner password and approve on WHOOP's page.
 4. In Claude: add a custom connector with URL `https://<worker>.workers.dev/mcp/whoop`.
+
+### Manual deploy (fallback)
+
+Put the two IDs into `wrangler.jsonc` locally (don't commit them), then:
+
+```bash
+npx wrangler login
+npm run db:migrate
+npx wrangler secret put OWNER_PASSWORD   # and any other app secret
+npm run deploy
+```
 
 ## Security
 
@@ -94,14 +103,14 @@ Secrets are typed only in your terminal; `wrangler secret put` prompts for each 
 - The sign-in page shows the connector, the app's name and where access goes. Press Deny if you didn't start it.
 - Access tokens last 1 hour, refresh tokens 90 days. To revoke everything, delete the keys in `OAUTH_KV`.
 - Webhook URLs contain `WEBHOOK_SECRET`; a wrong secret gets 404.
-- If a token leaks, revoke it at the provider and set the secret again.
+- If a token leaks, revoke it at the provider, update the GitHub secret and run the workflow.
 
 ## Adding an integration
 
 1. Create `src/integrations/<id>/index.ts` exporting an `Integration` (see `src/types.ts`): `id`, `title`, `summary`, `isConfigured(env)`, `tools`, and optionally `scheduled`, `webhook` and `routes`.
 2. Add it to `ALL_INTEGRATIONS` in `src/integrations/registry.ts`.
-3. Add a migration `migrations/NNNN_<id>.sql` if it needs tables, and its secrets to `Env`.
-4. Deploy. It's served at `/mcp/<id>` as a new connector.
+3. Add a migration `migrations/NNNN_<id>.sql` if it needs tables, and its secrets to `Env` and to the secrets list in `.github/workflows/deploy.yml`.
+4. Add its secrets to GitHub and push. It's served at `/mcp/<id>` as a new connector.
 
 ## Development
 

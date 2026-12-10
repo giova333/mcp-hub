@@ -1,0 +1,93 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never run two deploys at once; a newer push waits for the running one.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+        env:
+          WRANGLER_SEND_METRICS: "false"
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # Resource ids live in repository variables, not in the repo.
+      - name: Fill in Cloudflare resource ids
+        env:
+          KV_NAMESPACE_ID: ${{ vars.KV_NAMESPACE_ID }}
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          : "${KV_NAMESPACE_ID:?Add the KV_NAMESPACE_ID repository variable}"
+          : "${D1_DATABASE_ID:?Add the D1_DATABASE_ID repository variable}"
+          [[ "$KV_NAMESPACE_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "KV_NAMESPACE_ID doesn't look like a KV namespace id"; exit 1; }
+          [[ "$D1_DATABASE_ID" =~ ^[0-9a-f-]{36}$ ]] || { echo "D1_DATABASE_ID doesn't look like a D1 database id"; exit 1; }
+          sed -i "s/PASTE_KV_ID_HERE/${KV_NAMESPACE_ID}/; s/PASTE_D1_ID_HERE/${D1_DATABASE_ID}/" wrangler.jsonc
+          if [[ -n "${PUBLIC_URL:-}" ]]; then
+            [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "PUBLIC_URL must look like https://name.example.workers.dev"; exit 1; }
+            sed -i "s#\"vars\": {#\"vars\": {\n    \"PUBLIC_URL\": \"${PUBLIC_URL%/}\",#" wrangler.jsonc
+          fi
+          ! grep -q PASTE_ wrangler.jsonc
+
+      - name: Apply D1 migrations and deploy
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: |
+            d1 migrations apply mcp-hub --remote
+            deploy
+
+      # App secrets come from GitHub secrets. Empty ones are skipped, so a connector whose
+      # secrets you haven't added stays hidden, and a secret already on the Worker is kept.
+      - name: Set app secrets on the Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+          OWNER_PASSWORD: ${{ secrets.OWNER_PASSWORD }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          MONOBANK_TOKEN: ${{ secrets.MONOBANK_TOKEN }}
+          WHOOP_CLIENT_ID: ${{ secrets.WHOOP_CLIENT_ID }}
+          WHOOP_CLIENT_SECRET: ${{ secrets.WHOOP_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          umask 077
+          file="$RUNNER_TEMP/worker-secrets.json"
+          trap 'rm -f "$file"' EXIT
+          jq -n 'env
+            | with_entries(select(.key | IN("OWNER_PASSWORD", "WEBHOOK_SECRET", "MONOBANK_TOKEN", "WHOOP_CLIENT_ID", "WHOOP_CLIENT_SECRET")))
+            | with_entries(select(.value != ""))' > "$file"
+          echo "Setting: $(jq -r 'keys | join(", ")' "$file")"
+          if [[ "$(jq length "$file")" -gt 0 ]]; then
+            npx wrangler secret bulk "$file"
+          fi
