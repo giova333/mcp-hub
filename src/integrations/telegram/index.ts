@@ -3,11 +3,12 @@
  * apps use. Lists chats, reads and searches messages, and sends messages as you.
  *
  * All Telegram traffic runs inside one Durable Object (see session.ts); the tools here only
- * forward to it. Sign-in happens once on your computer (scripts/telegram-login.mjs), which prints
- * a session string you store as the TELEGRAM_SESSION secret.
+ * forward to it. You link your account on the hub's login page (page.ts, login.ts) by QR code or
+ * phone number; a TELEGRAM_SESSION secret made with scripts/telegram-login.mjs also works.
  */
 import type { Env, Integration, IntegrationContext, ToolDef } from "../../types";
-import { MAX_TEXT } from "./api";
+import { LOGIN_PAGE, MAX_TEXT } from "./api";
+import { loginPageUrl, loginRoutes } from "./page";
 
 export { TelegramSession } from "./session";
 
@@ -15,6 +16,17 @@ function session(ctx: IntegrationContext) {
   const ns = ctx.env.TELEGRAM;
   if (!ns) throw new Error("The TELEGRAM Durable Object binding is missing from wrangler.jsonc.");
   return ns.get(ns.idFromName("account"));
+}
+
+/** Puts the login page's real address into errors that point there. */
+async function withLoginUrl<T>(ctx: IntegrationContext, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    if (message.includes(LOGIN_PAGE)) throw new Error(message.split(LOGIN_PAGE).join(loginPageUrl(ctx)));
+    throw e;
+  }
 }
 
 const chatProp = {
@@ -42,7 +54,7 @@ const tools: ToolDef[] = [
       additionalProperties: false,
     },
     readOnly: true,
-    run: (args, ctx) => session(ctx).listChats(args, ctx.timezone),
+    run: (args, ctx) => withLoginUrl(ctx, () => session(ctx).listChats(args, ctx.timezone)),
   },
   {
     name: "read_messages",
@@ -62,7 +74,7 @@ const tools: ToolDef[] = [
       additionalProperties: false,
     },
     readOnly: true,
-    run: (args, ctx) => session(ctx).readMessages(args, ctx.timezone),
+    run: (args, ctx) => withLoginUrl(ctx, () => session(ctx).readMessages(args, ctx.timezone)),
   },
   {
     name: "search_messages",
@@ -81,7 +93,7 @@ const tools: ToolDef[] = [
       additionalProperties: false,
     },
     readOnly: true,
-    run: (args, ctx) => session(ctx).searchMessages(args, ctx.timezone),
+    run: (args, ctx) => withLoginUrl(ctx, () => session(ctx).searchMessages(args, ctx.timezone)),
   },
   {
     name: "send_message",
@@ -100,7 +112,7 @@ const tools: ToolDef[] = [
       additionalProperties: false,
     },
     readOnly: false,
-    run: (args, ctx) => session(ctx).sendMessage(args, ctx.timezone),
+    run: (args, ctx) => withLoginUrl(ctx, () => session(ctx).sendMessage(args, ctx.timezone)),
   },
   {
     name: "status",
@@ -108,7 +120,7 @@ const tools: ToolDef[] = [
     description: "Checks that the Telegram session works and shows which account it's signed in to.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     readOnly: true,
-    run: (_args, ctx) => session(ctx).status(ctx.timezone),
+    run: (_args, ctx) => withLoginUrl(ctx, () => session(ctx).status(ctx.timezone)),
   },
 ];
 
@@ -118,8 +130,8 @@ export const telegram: Integration = {
   summary:
     "The user's own Telegram account: chat list, reading and searching messages, and sending messages as the user. " +
     "Times are in the user's time zone. A sent message goes out in the user's name, so confirm the exact text and chat with them first.",
-  isConfigured: (env: Env) =>
-    !!env.TELEGRAM &&
-    (env.TELEGRAM_FAKE_API === "1" || !!(env.TELEGRAM_API_ID && env.TELEGRAM_API_HASH && env.TELEGRAM_SESSION)),
+  // The session itself is optional: without it the tools point to the login page.
+  isConfigured: (env: Env) => !!env.TELEGRAM && (env.TELEGRAM_FAKE_API === "1" || !!(env.TELEGRAM_API_ID && env.TELEGRAM_API_HASH)),
   tools,
+  routes: loginRoutes,
 };

@@ -494,12 +494,15 @@ export class TelegramApi {
 }
 
 /** Turns Telegram's error codes into a sentence the model can act on. */
+/** Stands for the login page's address in error messages; the tool layer fills in the real one. */
+export const LOGIN_PAGE = "<login page>";
+
 export function explainError(e: unknown): string {
   const text = typeof e === "object" && e && "text" in e ? String((e as { text: unknown }).text) : "";
   const message = e instanceof Error ? e.message : String(e);
   const code = text || message;
   if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|SESSION_EXPIRED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED|AUTH_KEY_INVALID/.test(code)) {
-    return `Telegram no longer accepts this session (${code}). Make a new session string with the login script and update the TELEGRAM_SESSION secret.`;
+    return `Telegram no longer accepts the saved session (${code}). Link the account again: the owner of this hub opens ${LOGIN_PAGE} in a browser.`;
   }
   const flood = /FLOOD_WAIT_?(\d+)?/.exec(code);
   if (flood) return `Telegram asks to wait${flood[1] ? ` ${flood[1]} seconds` : ""} before the next request (${code}).`;

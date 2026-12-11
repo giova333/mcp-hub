@@ -4,7 +4,8 @@
  * in-memory fake that answers in Telegram's own shapes (src/integrations/telegram/fake.ts) while
  * still loading mtcute and its WebAssembly crypto. Signs in to the connector and calls every
  * telegram_* tool over MCP: chat list, reading by id, @username and title, paging, mark as read,
- * search, sending a reply.
+ * search, sending a reply. Before that, links the account on the login page by phone code and by
+ * QR code, both with a two-step password checked by real SRP math.
  *
  * Run: npm test   (needs `npm install` first; takes about 20 seconds)
  */
@@ -120,6 +121,39 @@ async function tool(name: string, args: Record<string, unknown> = {}): Promise<a
   return JSON.parse(text);
 }
 
+// ---------- login page helpers ----------
+
+const LOGIN = `${HUB}/integrations/telegram/login`;
+
+/** Enters the hub password on the login page; returns the login cookie. */
+async function openLogin(): Promise<string> {
+  const res = await fetch(LOGIN, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ password: PASSWORD }).toString(),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  const html = await res.text();
+  assert.match(html, /Settings → Devices → Link Desktop Device/);
+  const csp = res.headers.get("content-security-policy")!;
+  const nonce = /script-src 'nonce-([0-9a-f]+)'/.exec(csp)![1]!;
+  assert.match(html, new RegExp(`<script nonce="${nonce}">`));
+  const cookie = res.headers.getSetCookie().find((c) => c.startsWith("tg_login="))!;
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /SameSite=Strict/);
+  return cookie.split(";")[0]!;
+}
+
+async function loginStep(cookie: string, action: string, data: Record<string, string> = {}, origin?: string): Promise<any> {
+  const res = await fetch(`${LOGIN}/step`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie, ...(origin ? { Origin: origin } : {}) },
+    body: JSON.stringify({ action, ...data }),
+  });
+  return { status: res.status, ...((await res.json()) as object) };
+}
+
 // ---------- tests ----------
 
 test("the Telegram connector signs in and lists its tools", async () => {
@@ -136,9 +170,85 @@ test("the Telegram connector signs in and lists its tools", async () => {
   assert.doesNotMatch(init.instructions, /All tools are read-only/);
 });
 
+test("before linking, the tools point to the login page", async () => {
+  const s = await tool("status");
+  assert.match(s.error, /Telegram isn't linked yet/);
+  assert.match(s.error, /\/integrations\/telegram\/login/);
+  assert.match(s.error, /Link Desktop Device/);
+});
+
+test("the login page needs the owner password, its cookie and the same origin", async () => {
+  const get = await fetch(LOGIN);
+  assert.equal(get.status, 200);
+  const html = await get.text();
+  assert.match(html, /No Telegram account is linked yet/);
+  assert.match(html, /Hub owner password/);
+  assert.equal(get.headers.get("x-frame-options"), "DENY");
+  assert.equal(get.headers.get("cache-control"), "no-store");
+
+  const wrong = await fetch(LOGIN, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ password: "nope" }).toString(),
+  });
+  assert.equal(wrong.status, 401);
+  assert.match(await wrong.text(), /Wrong password/);
+  assert.equal(wrong.headers.getSetCookie().length, 0);
+
+  assert.equal((await loginStep("", "qr")).status, 401);
+  assert.equal((await loginStep(`tg_login=${"0".repeat(64)}`, "qr")).expired, true);
+  const cookie = await openLogin();
+  assert.equal((await loginStep(cookie, "view", {}, "https://evil.example")).status, 403);
+  const view = await loginStep(cookie, "view");
+  assert.equal(view.stage, "start");
+  assert.equal(view.linked.linked, false);
+  // A new password entry replaces the earlier login session.
+  await openLogin();
+  assert.equal((await loginStep(cookie, "view")).expired, true);
+});
+
+test("phone login: code, then the two-step password", async () => {
+  const cookie = await openLogin();
+  assert.match((await loginStep(cookie, "phone", { phone: "12" })).error, /international format/);
+  const sent = await loginStep(cookie, "phone", { phone: "+380 50 123 45 67" });
+  assert.equal(sent.stage, "code");
+  assert.equal(sent.code_sent_to, "your Telegram app");
+  const badCode = await loginStep(cookie, "code", { code: "00000" });
+  assert.equal(badCode.stage, "code");
+  assert.match(badCode.error, /Wrong code/);
+  const pw = await loginStep(cookie, "code", { code: "12345" });
+  assert.equal(pw.stage, "password");
+  assert.equal(pw.hint, "the usual one");
+  const badPw = await loginStep(cookie, "password", { password: "wrong" });
+  assert.equal(badPw.stage, "password");
+  assert.match(badPw.error, /Wrong two-step verification password/);
+  const done = await loginStep(cookie, "password", { password: "hunter2" });
+  assert.equal(done.stage, "done", JSON.stringify(done));
+  assert.equal(done.account, "Test Owner (@owner)");
+  assert.equal(done.linked.via, "login page");
+  assert.equal(done.linked.account, "Test Owner (@owner)");
+  const page = await (await fetch(LOGIN)).text();
+  assert.match(page, /Linked to Test Owner \(@owner\) \(via login page\)/);
+});
+
+test("QR login: the code renders, and after the scan asks for the two-step password", async () => {
+  const cookie = await openLogin();
+  const qr = await loginStep(cookie, "qr");
+  assert.equal(qr.stage, "qr", JSON.stringify(qr));
+  assert.match(qr.qr_svg, /^<svg [^>]*viewBox="0 0 \d+ \d+"/);
+  assert.match(qr.qr_svg, /<path d="M/);
+  assert.ok(qr.qr_expires_in > 20 && qr.qr_expires_in <= 30);
+  await new Promise((r) => setTimeout(r, 600)); // the fake "scans" 300 ms after showing the code
+  const pw = await loginStep(cookie, "poll");
+  assert.equal(pw.stage, "password", JSON.stringify(pw));
+  const done = await loginStep(cookie, "password", { password: "hunter2" });
+  assert.equal(done.stage, "done");
+  assert.equal(done.account, "Test Owner (@owner)");
+});
+
 test("status shows the signed-in account", async () => {
   const s = await tool("status");
-  assert.deepEqual(s, { connected: true, account: { name: "Test Owner", username: "@owner" } });
+  assert.deepEqual(s, { connected: true, account: { name: "Test Owner", username: "@owner" }, linked_via: "login page" });
 });
 
 test("list_chats shows chats with ids, types, unread counts and last messages", async () => {
@@ -233,4 +343,12 @@ test("send_message replies in a chat and the message shows up in it", async () =
 test("send_message refuses empty and too long text", async () => {
   assert.match((await tool("send_message", { chat: "100", text: "x".repeat(4097) })).error, /4096/);
   assert.match((await tool("send_message", { chat: "100", text: "   " })).error, /Missing "text"/);
+});
+
+test("unlinking on the login page forgets the session", async () => {
+  const cookie = await openLogin();
+  const r = await loginStep(cookie, "unlink");
+  assert.match(r.error, /no longer holds a Telegram session/);
+  assert.equal(r.linked.linked, false);
+  assert.match((await tool("status")).error, /isn't linked yet/);
 });

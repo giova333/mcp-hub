@@ -10,7 +10,7 @@ Personal MCP connectors for Claude, hosted on one Cloudflare Worker. Each integr
 
 - Each connector is a separate MCP server and OAuth resource. You add each one to Claude on its own and can turn it on or off on its own. A token issued for one connector doesn't work on another.
 - Connecting needs your owner password.
-- All tools are read-only except `telegram_send_message`. API tokens live only as Worker secrets.
+- All tools are read-only except `telegram_send_message`. API keys live only as Worker secrets; the WHOOP tokens and the Telegram session live in the hub's own storage.
 - A connector appears only when its secrets are set.
 
 ## Tools
@@ -51,7 +51,7 @@ WHOOP tokens are stored in D1, encrypted with a key derived from `WHOOP_CLIENT_S
 | `telegram_send_message` | Send a message, or a reply to a message, as you |
 | `telegram_status` | Which account is connected |
 
-A chat can be named by title, `@username`, `t.me` link, id or "me" for Saved Messages. Telegram traffic runs in one Durable Object (free plan, SQLite-backed), which keeps one connection to Telegram open while in use and caches chat access hashes.
+A chat can be named by title, `@username`, `t.me` link, id or "me" for Saved Messages. Telegram traffic runs in one Durable Object (free plan, SQLite-backed), which keeps one connection to Telegram open while in use, caches chat access hashes and keeps the session made on the login page.
 
 ## Deploy
 
@@ -81,7 +81,7 @@ GitHub Actions deploys on every push to `main`: it runs the tests, applies D1 mi
    | `MONOBANK_TOKEN` | monobank token |
    | `WEBHOOK_SECRET` | any long random string (`openssl rand -hex 24`) |
    | `WHOOP_CLIENT_ID`, `WHOOP_CLIENT_SECRET` | from your WHOOP app |
-   | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION` | see Connect Telegram |
+   | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | see Connect Telegram (`TELEGRAM_SESSION` is optional) |
 
    App secrets that are empty are skipped. A connector appears once its secrets are set.
 4. Run the workflow.
@@ -102,19 +102,24 @@ GitHub Actions deploys on every push to `main`: it runs the tests, applies D1 mi
 
 ### Connect Telegram
 
-> **Warning:** the session string gives full access to your Telegram account: reading every chat, sending messages, changing settings. Keep it only in GitHub secrets. Never paste it into a chat, an issue or a file in the repo, and don't use it in another app (Telegram may end a session that is used from two places at once).
+No computer needed: you sign in on a page the hub serves.
 
 1. At https://my.telegram.org, sign in and open **API development tools**. Create an app (any name, platform "Other") and note its `api_id` and `api_hash`.
-2. On your own computer, in a clone of this repo (Node 22):
-   ```bash
-   npm install
-   npm run telegram:login
-   ```
-   It asks for `api_id`, `api_hash`, your phone number, the code Telegram sends you and your two-step password if you have one, then makes a session string. If the GitHub CLI (`gh`) is signed in, it offers to save `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` and `TELEGRAM_SESSION` as repo secrets straight away. Otherwise it prints them: paste them into GitHub secrets yourself and clear the terminal.
-3. Run the workflow.
+2. Save them in GitHub as the secrets `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`, then run the workflow.
+3. Open `https://<worker>.workers.dev/integrations/telegram/login` and enter the owner password. Then either:
+   - scan the QR code in the Telegram app on your phone: **Settings → Devices → Link Desktop Device**, or
+   - choose **Use my phone number instead** and enter the code Telegram sends you.
+
+   If your account has two-step verification, the page asks for that password too.
 4. In Claude: add a custom connector with URL `https://<worker>.workers.dev/mcp/telegram`.
 
-The session shows up in Telegram → Settings → Devices as "mcp-hub". Ending it there cuts off access at once; run the login script again to make a new one.
+> **Warning:** the session the hub keeps gives full access to your Telegram account: reading every chat, sending messages, changing settings. It stays in the Durable Object's storage and is never shown. The codes and the two-step password go only from your browser to your Worker and on to Telegram (the password is checked with SRP, so Telegram never receives it in the clear).
+
+The session shows up in Telegram → Settings → Devices as "mcp-hub". To cut off access, end it there, or press **Unlink the account** on the login page. Linking again replaces the old session.
+
+The login page is behind the owner password and shares its limit of 10 wrong attempts an hour. After the password it works for 15 minutes; entering the password again starts over.
+
+**Alternative: a session string.** `npm run telegram:login` on a computer (Node 22) signs in and makes a session string, and can save it as the `TELEGRAM_SESSION` secret with the GitHub CLI. The hub uses it only while nothing is linked on the login page. Keep that string only in GitHub secrets and don't use it in another app: Telegram may end a session used from two places at once.
 
 ### Manual deploy (fallback)
 
@@ -133,7 +138,7 @@ npm run deploy
 - The sign-in page shows the connector, the app's name and where access goes. Press Deny if you didn't start it.
 - Access tokens last 1 hour, refresh tokens 90 days. To revoke everything, delete the keys in `OAUTH_KV`.
 - Webhook URLs contain `WEBHOOK_SECRET`; a wrong secret gets 404.
-- If a token leaks, revoke it at the provider, update the GitHub secret and run the workflow. For Telegram, end the "mcp-hub" session in Settings → Devices.
+- If a token leaks, revoke it at the provider, update the GitHub secret and run the workflow. For Telegram, end the "mcp-hub" session in Settings → Devices, or press Unlink on the login page.
 
 ## Adding an integration
 

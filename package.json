@@ -16,7 +16,8 @@
     "@cloudflare/workers-oauth-provider": "^1.4.2",
     "@mtcute/core": "0.32.9",
     "@mtcute/wasm": "0.32.9",
-    "@mtcute/web": "0.32.9"
+    "@mtcute/web": "0.32.9",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260702.1",
