@@ -58,6 +58,39 @@ jobs:
           fi
           ! grep -q PASTE_ wrangler.jsonc
 
+      # Fails early with a plain message when the account ID or the token's permissions are off.
+      - name: Check Cloudflare access
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -uo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ -n "$TOKEN" ]] || fail "Add the CLOUDFLARE_API_TOKEN repository secret"
+          [[ -n "$ACCOUNT" ]] || fail "Add the CLOUDFLARE_ACCOUNT_ID repository secret"
+          ACCOUNT="$(printf %s "$ACCOUNT" | tr -d '[:space:]')"
+          [[ "$ACCOUNT" =~ ^[0-9a-f]{32}$ ]] || fail "CLOUDFLARE_ACCOUNT_ID must be the 32-character Account ID (not a Zone ID or email)"
+          cf() { curl -sS "https://api.cloudflare.com/client/v4$1" -H "Authorization: Bearer $TOKEN"; }
+          errors() { jq -c '[.errors[]? | {code, message}]'; }
+          # Account tokens and user tokens are verified at different paths.
+          if ! cf "/accounts/$ACCOUNT/tokens/verify" | jq -e '.success' >/dev/null \
+             && ! cf "/user/tokens/verify" | jq -e '.success' >/dev/null; then
+            fail "Cloudflare rejected CLOUDFLARE_API_TOKEN: it is wrong, expired or inactive"
+          fi
+          d1="$(cf "/accounts/$ACCOUNT/d1/database?per_page=1")"
+          if ! jq -e '.success' <<<"$d1" >/dev/null; then
+            echo "Cloudflare said: $(errors <<<"$d1")"
+            accounts="$(cf "/accounts?per_page=50")"
+            echo "Accounts this token can see: $(jq -r '[.result[]?.name] | join(", ")' <<<"$accounts")"
+            if jq -e --arg a "$ACCOUNT" '.result[]? | select(.id == $a)' <<<"$accounts" >/dev/null; then
+              fail "The token can't use D1 in this account: add Account → D1 → Edit to the token"
+            fi
+            fail "The token can't reach the account in CLOUDFLARE_ACCOUNT_ID: check the Account ID and the token's Account Resources, and that it has Account → D1 → Edit"
+          fi
+          workers="$(cf "/accounts/$ACCOUNT/workers/scripts")"
+          jq -e '.success' <<<"$workers" >/dev/null || fail "The token can't manage Workers in this account: use the Edit Cloudflare Workers template. Cloudflare said: $(errors <<<"$workers")"
+          echo "Cloudflare access looks fine."
+
       - name: Apply D1 migrations and deploy
         uses: cloudflare/wrangler-action@v4
         with:
