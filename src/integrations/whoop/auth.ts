@@ -282,7 +282,8 @@ function htmlHeaders(extra?: Record<string, string>): Headers {
   const h = new Headers(extra);
   h.set("Content-Type", "text/html; charset=utf-8");
   h.set("X-Frame-Options", "DENY");
-  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+  // form-action covers the redirect after a POST, so it must allow WHOOP's sign-in pages.
+  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'");
   h.set("Referrer-Policy", "no-referrer");
   h.set("Cache-Control", "no-store");
   return h;

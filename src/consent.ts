@@ -14,7 +14,8 @@ const OWNER_ID = "owner";
 function securityHeaders(headers = new Headers()): Headers {
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+  // form-action covers the redirect after a POST, so it must allow the client's redirect URI.
+  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'");
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("Cache-Control", "no-store");
   return headers;
