@@ -13,6 +13,9 @@
     // Created by: npx wrangler d1 create mcp-hub
     { "binding": "DB", "database_name": "mcp-hub", "database_id": "PASTE_D1_ID_HERE", "migrations_dir": "migrations" }
   ],
+  // Holds the Telegram connection: one place, one session, and a 30 s CPU budget per request.
+  "durable_objects": { "bindings": [{ "name": "TELEGRAM", "class_name": "TelegramSession" }] },
+  "migrations": [{ "tag": "v1-telegram", "new_sqlite_classes": ["TelegramSession"] }],
   // Every minute: one monobank request per tick, within the bank's limit.
   "triggers": { "crons": ["* * * * *"] },
   "vars": {

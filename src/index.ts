@@ -6,6 +6,9 @@ import { handleMcp } from "./mcp";
 import type { Env, Integration } from "./types";
 import { errorMessage, safeEqual } from "./util";
 
+// Durable Object classes must be exported from the main module.
+export { TelegramSession } from "./integrations/telegram";
+
 /**
  * One Worker, one sign-in, but every integration is its own MCP server and its own OAuth
  * protected resource at /mcp/<id>. Claude adds each URL as a separate custom connector, and a

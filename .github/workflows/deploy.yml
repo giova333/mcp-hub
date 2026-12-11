@@ -112,13 +112,17 @@ jobs:
           MONOBANK_TOKEN: ${{ secrets.MONOBANK_TOKEN }}
           WHOOP_CLIENT_ID: ${{ secrets.WHOOP_CLIENT_ID }}
           WHOOP_CLIENT_SECRET: ${{ secrets.WHOOP_CLIENT_SECRET }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
         run: |
           set -euo pipefail
           umask 077
           file="$RUNNER_TEMP/worker-secrets.json"
           trap 'rm -f "$file"' EXIT
           jq -n 'env
-            | with_entries(select(.key | IN("OWNER_PASSWORD", "WEBHOOK_SECRET", "MONOBANK_TOKEN", "WHOOP_CLIENT_ID", "WHOOP_CLIENT_SECRET")))
+            | with_entries(select(.key | IN("OWNER_PASSWORD", "WEBHOOK_SECRET", "MONOBANK_TOKEN", "WHOOP_CLIENT_ID", "WHOOP_CLIENT_SECRET",
+                "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_SESSION")))
             | with_entries(select(.value != ""))' > "$file"
           echo "Setting: $(jq -r 'keys | join(", ")' "$file")"
           if [[ "$(jq length "$file")" -gt 0 ]]; then

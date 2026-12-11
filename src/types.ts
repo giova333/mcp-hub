@@ -19,6 +19,18 @@ export interface Env {
   MONOBANK_HISTORY_DAYS?: string;
   /** Only for local testing against a mock. */
   MONOBANK_API_BASE?: string;
+
+  // Telegram (your own account over MTProto)
+  /** Durable Object that holds the Telegram connection. Bound in wrangler.jsonc. */
+  TELEGRAM?: DurableObjectNamespace<import("./integrations/telegram/session").TelegramSession>;
+  /** From my.telegram.org → API development tools. */
+  TELEGRAM_API_ID?: string;
+  /** From my.telegram.org. Secret. */
+  TELEGRAM_API_HASH?: string;
+  /** Session string printed by scripts/telegram-login.mjs. Full access to the account. Secret. */
+  TELEGRAM_SESSION?: string;
+  /** "1" swaps Telegram for an in-memory fake. Only for tests. */
+  TELEGRAM_FAKE_API?: string;
 }
 
 export interface JsonSchemaObject {
@@ -51,7 +63,7 @@ export interface ToolDef {
   title: string;
   description: string;
   inputSchema: JsonSchemaObject;
-  /** True when the tool only reads. Every tool in this project does. */
+  /** True when the tool only reads. telegram_send_message is the one tool that writes. */
   readOnly: boolean;
   run(args: Record<string, unknown>, ctx: IntegrationContext): Promise<unknown>;
 }

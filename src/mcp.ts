@@ -38,7 +38,8 @@ function rpcError(id: JsonRpcId, code: number, message: string) {
 }
 
 function instructions(integration: Integration): string {
-  return `${integration.title}: ${integration.summary} All tools are read-only.`;
+  const readOnly = integration.tools.every((t) => t.readOnly);
+  return `${integration.title}: ${integration.summary}${readOnly ? " All tools are read-only." : ""}`;
 }
 
 /** Checks argument types against the tool's schema well enough to give the model a useful error. */
@@ -102,7 +103,7 @@ async function handleMessage(
           title: tool.title,
           description: tool.description,
           inputSchema: tool.inputSchema,
-          annotations: { title: tool.title, readOnlyHint: tool.readOnly, openWorldHint: false },
+          annotations: { title: tool.title, readOnlyHint: tool.readOnly, destructiveHint: false, openWorldHint: !tool.readOnly },
         })),
       });
     case "tools/call": {
